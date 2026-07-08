@@ -1,6 +1,6 @@
 CC = gcc
 CFLAGS = -Wall -Wextra -O2
-LIBS = -lX11 -lXext -lXfixes
+LIBS = -lX11 -lXext -lXfixes -lXinerama
 
 TARGET = crossinger
 SRC = main.c
