@@ -30,6 +30,18 @@ typedef enum {
     CROSS_T_SHAPE = 4
 } CrosshairType;
 
+typedef enum {
+    MODE_HOLD = 0,
+    MODE_TOGGLE = 1
+} ToggleMode;
+
+typedef struct {
+    int button;         // 0 = Nenhum, 1 = Esquerdo, 2 = Meio, 3 = Direito
+    int shift;          // 0 ou 1
+    int ctrl;           // 0 ou 1
+    int alt;            // 0 ou 1
+} MouseShortcut;
+
 // Configuração do crosshair
 typedef struct {
     CrosshairType type;
@@ -42,6 +54,9 @@ typedef struct {
     int x_offset;
     int y_offset;
     int monitor_idx;
+    ToggleMode toggle_mode;
+    MouseShortcut shortcut;
+    int crosshair_hidden;
 } CrosshairConfig;
 
 // Estrutura unificada de Monitores
@@ -549,6 +564,187 @@ void move_overlay_window(int x, int y, int w, int h) {
 #endif
 }
 
+#ifdef _WIN32
+MouseShortcut get_win32_mouse_state() {
+    MouseShortcut current = {0, 0, 0, 0};
+    
+    current.shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) ? 1 : 0;
+    current.ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+    current.alt = (GetAsyncKeyState(VK_MENU) & 0x8000) ? 1 : 0;
+
+    if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) current.button = 1;
+    else if (GetAsyncKeyState(VK_MBUTTON) & 0x8000) current.button = 2;
+    else if (GetAsyncKeyState(VK_RBUTTON) & 0x8000) current.button = 3;
+
+    return current;
+}
+#else
+MouseShortcut get_x11_mouse_state(Display *display) {
+    Window root, child;
+    int root_x, root_y, win_x, win_y;
+    unsigned int mask = 0;
+    MouseShortcut current = {0, 0, 0, 0};
+
+    if (display && XQueryPointer(display, DefaultRootWindow(display),
+                      &root, &child, &root_x, &root_y,
+                      &win_x, &win_y, &mask)) {
+        current.shift = (mask & ShiftMask) ? 1 : 0;
+        current.ctrl = (mask & ControlMask) ? 1 : 0;
+        current.alt = (mask & Mod1Mask) ? 1 : 0;
+        
+        if (mask & Button1Mask) current.button = 1;
+        else if (mask & Button2Mask) current.button = 2;
+        else if (mask & Button3Mask) current.button = 3;
+    }
+    return current;
+}
+#endif
+
+MouseShortcut get_current_mouse_state() {
+#ifdef _WIN32
+    return get_win32_mouse_state();
+#else
+    return get_x11_mouse_state(global_display);
+#endif
+}
+
+int is_shortcut_active(MouseShortcut current, MouseShortcut config) {
+    if (config.button == 0) return 0;
+    return (current.button == config.button &&
+            current.shift == config.shift &&
+            current.ctrl == config.ctrl &&
+            current.alt == config.alt);
+}
+
+void format_shortcut(const MouseShortcut *s, char *buf, size_t buf_len) {
+    if (s->button == 0) {
+        snprintf(buf, buf_len, "Nenhum");
+        return;
+    }
+    
+    char parts[4][32];
+    int part_count = 0;
+    
+    if (s->ctrl) {
+        strcpy(parts[part_count++], "Ctrl");
+    }
+    if (s->shift) {
+        strcpy(parts[part_count++], "Shift");
+    }
+    if (s->alt) {
+        strcpy(parts[part_count++], "Alt");
+    }
+    
+    switch (s->button) {
+        case 1: strcpy(parts[part_count++], "Botão Esquerdo"); break;
+        case 2: strcpy(parts[part_count++], "Botão Meio"); break;
+        case 3: strcpy(parts[part_count++], "Botão Direito"); break;
+        default: snprintf(parts[part_count++], 32, "Botão %d", s->button); break;
+    }
+    
+    buf[0] = '\0';
+    for (int i = 0; i < part_count; i++) {
+        strcat(buf, parts[i]);
+        if (i < part_count - 1) {
+            strcat(buf, " + ");
+        }
+    }
+}
+
+void hide_overlay() {
+#ifdef _WIN32
+    if (hwnd_overlay) {
+        ShowWindow(hwnd_overlay, SW_HIDE);
+    }
+#else
+    if (global_display && global_window) {
+        XUnmapWindow(global_display, global_window);
+        XFlush(global_display);
+    }
+#endif
+}
+
+void show_overlay() {
+#ifdef _WIN32
+    if (hwnd_overlay) {
+        ShowWindow(hwnd_overlay, SW_SHOWNOACTIVATE);
+    }
+#else
+    if (global_display && global_window) {
+        XMapWindow(global_display, global_window);
+        XFlush(global_display);
+    }
+#endif
+}
+
+// Declaração antecipada de wait_for_input para ser usada no capture_shortcut
+int wait_for_input(int *out_key);
+
+void capture_shortcut(CrosshairConfig *cfg) {
+    printf("\n\033[1;33mAguardando clique do mouse (segure modificadores Shift/Ctrl/Alt se desejar)...\033[0m\n");
+    printf("Pressione qualquer botão do mouse para registrar, ou 'ESC' / 'q' no teclado para cancelar.\n\n");
+    fflush(stdout);
+
+#ifdef _WIN32
+    Sleep(300);
+    // Limpa estado de clique
+    GetAsyncKeyState(VK_LBUTTON);
+    GetAsyncKeyState(VK_MBUTTON);
+    GetAsyncKeyState(VK_RBUTTON);
+#else
+    usleep(300000);
+#endif
+
+    while (1) {
+        int key = 0;
+        int has_kbd = wait_for_input(&key);
+        if (has_kbd > 0) {
+            if (key == 27 || key == 'q' || key == 'Q') {
+                printf("\033[1;31mMapeamento cancelado pelo usuário.\033[0m\n");
+                fflush(stdout);
+#ifdef _WIN32
+                Sleep(500);
+#else
+                usleep(500000);
+#endif
+                return;
+            }
+        }
+
+        MouseShortcut state = get_current_mouse_state();
+        if (state.button != 0) {
+            cfg->shortcut = state;
+            
+            // Espera soltar
+            while (1) {
+                MouseShortcut release_check = get_current_mouse_state();
+                if (release_check.button == 0) {
+                    break;
+                }
+#ifdef _WIN32
+                Sleep(10);
+#else
+                usleep(10000);
+#endif
+            }
+            printf("\033[1;32mAtalho configurado com sucesso!\033[0m\n");
+            fflush(stdout);
+#ifdef _WIN32
+            Sleep(500);
+#else
+            usleep(500000);
+#endif
+            break;
+        }
+
+#ifdef _WIN32
+        Sleep(10);
+#else
+        usleep(10000);
+#endif
+    }
+}
+
 // Restaura os estados do terminal/console
 void cleanup_system() {
 #ifdef _WIN32
@@ -654,7 +850,11 @@ int wait_for_input(int *out_key) {
     FD_SET(STDIN_FILENO, &fds);
     FD_SET(x11_fd, &fds);
 
-    int activity = select(max_fd + 1, &fds, NULL, NULL, NULL);
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 10000; // 10ms
+
+    int activity = select(max_fd + 1, &fds, NULL, NULL, &tv);
     if (activity < 0) {
         if (errno == EINTR) return 0;
         return -1;
@@ -733,6 +933,12 @@ void print_status(CrosshairConfig *cfg, int win_x, int win_y, int use_32bit, Sys
     printf("  \033[1m[G/g] Gap (Espaço):\033[0m   %d px\n", cfg->gap);
     printf("  \033[1m[T/t] Espessura:\033[0m      %d px\n", cfg->thickness);
     printf("  \033[1m[D/d] Ponto Central:\033[0m  %s\n", cfg->draw_dot ? "\033[32mAtivado\033[0m" : "\033[31mDesativado\033[0m");
+    
+    char shortcut_str[128];
+    format_shortcut(&cfg->shortcut, shortcut_str, sizeof(shortcut_str));
+    printf("  \033[1m[B/b] Atalho Ocultar:\033[0m  \033[32m%s\033[0m\n", shortcut_str);
+    printf("  \033[1m[O/o] Modo do Atalho:\033[0m  \033[33m%s\033[0m\n", (cfg->toggle_mode == MODE_HOLD) ? "Hold (Segurar)" : "Toggle (Alternar)");
+    printf("  \033[1m[Estado da Mira]:\033[0m    %s\n", cfg->crosshair_hidden ? "\033[1;31mOCULTA\033[0m" : "\033[1;32mVISÍVEL\033[0m");
     printf("  \033[1;34m────────────────────────────────────────────────────────────\033[0m\n\n");
     
     printf("  \033[1m[Controles Interativos]:\033[0m\n");
@@ -742,6 +948,8 @@ void print_status(CrosshairConfig *cfg, int win_x, int win_y, int use_32bit, Sys
     printf("    \033[1;32mg / G\033[0m       : Aumenta / diminui o gap central (início das linhas)\n");
     printf("    \033[1;32mt / T\033[0m       : Aumenta / diminui a espessura da linha\n");
     printf("    \033[1;32md / D\033[0m       : Alterna ponto central (Tipos 1, 3 e 4)\n");
+    printf("    \033[1;32mb / B\033[0m       : Remapeia o atalho clicando o botão do mouse na tela\n");
+    printf("    \033[1;32mo / O\033[0m       : Alterna entre os modos Hold (segurar) e Toggle (clicar)\n");
     printf("    \033[1;32mSetas\033[0m       : Ajuste fino da posição na tela pixel por pixel\n");
     printf("    \033[1;32mr / R\033[0m       : Reseta a posição para o centro do monitor ativo\n");
     if (num_monitors > 1) {
@@ -774,6 +982,12 @@ int main() {
     config.x_offset = 0;
     config.y_offset = 0;
     config.monitor_idx = 0;
+    config.toggle_mode = MODE_HOLD;
+    config.shortcut.button = 3; // Botão Direito do Mouse por padrão
+    config.shortcut.shift = 0;
+    config.shortcut.ctrl = 0;
+    config.shortcut.alt = 0;
+    config.crosshair_hidden = 0;
 
     // Inicializa o sistema nativo do SO
     if (!init_system(win_width, win_height, &win_x, &win_y, config.monitor_idx)) {
@@ -797,6 +1011,47 @@ int main() {
         
         if (has_input < 0) {
             break; // Erro no select/I/O
+        }
+
+        // Monitoramento contínuo dos botões do mouse
+        MouseShortcut current_mouse = get_current_mouse_state();
+        int shortcut_active = is_shortcut_active(current_mouse, config.shortcut);
+        int state_changed = 0;
+
+        if (config.toggle_mode == MODE_HOLD) {
+            if (shortcut_active && !config.crosshair_hidden) {
+                config.crosshair_hidden = 1;
+                hide_overlay();
+                state_changed = 1;
+            } else if (!shortcut_active && config.crosshair_hidden) {
+                config.crosshair_hidden = 0;
+                show_overlay();
+                trigger_redraw(&config, win_width, win_height);
+                state_changed = 1;
+            }
+        } else { // MODE_TOGGLE
+            static int last_shortcut_active = 0;
+            if (shortcut_active && !last_shortcut_active) {
+                config.crosshair_hidden = !config.crosshair_hidden;
+                if (config.crosshair_hidden) {
+                    hide_overlay();
+                } else {
+                    show_overlay();
+                    trigger_redraw(&config, win_width, win_height);
+                }
+                state_changed = 1;
+            }
+            last_shortcut_active = shortcut_active;
+        }
+
+        if (state_changed) {
+            print_status(&config, win_x, win_y,
+#ifdef _WIN32
+                         1,
+#else
+                         x11_use_32bit,
+#endif
+                         sys_monitors, sys_monitor_count);
         }
 
         if (has_input > 0) {
@@ -845,6 +1100,12 @@ int main() {
                 updated = 1;
             } else if (key == 'd' || key == 'D') {
                 config.draw_dot = !config.draw_dot;
+                updated = 1;
+            } else if (key == 'b' || key == 'B') {
+                capture_shortcut(&config);
+                updated = 1;
+            } else if (key == 'o' || key == 'O') {
+                config.toggle_mode = (config.toggle_mode == MODE_HOLD) ? MODE_TOGGLE : MODE_HOLD;
                 updated = 1;
             } else if (key == 'm' || key == 'M') {
                 if (sys_monitor_count > 1) {

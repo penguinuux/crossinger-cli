@@ -92,6 +92,8 @@ Quando o programa estiver rodando no terminal, você poderá controlar a mira in
 | `T` | Aumenta a espessura da linha |
 | `t` | Diminui a espessura da linha |
 | `d` ou `D` | Ativa/Desativa o ponto central nos tipos 1, 3 e 4 |
+| `b` ou `B` | Configura o atalho para ocultar a mira via clique direto do mouse (detecta modificadores Shift/Ctrl/Alt) |
+| `o` ou `O` | Alterna o modo de atalho entre **Hold** (oculta enquanto pressionado) e **Toggle** (clique alterna) |
 | `m` ou `M` | Move o cursor para o centro do **próximo monitor** (se houver múltiplos) |
 | `Setas` | Ajuste fino da posição na tela (move a mira 1 pixel por vez) |
 | `r` ou `R` | Reseta a posição da mira de volta para o centro do monitor ativo |
